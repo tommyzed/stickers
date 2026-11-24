@@ -1,0 +1,6 @@
+{
+  "name": "AI Sticker Studio",
+  "description": "Generate custom die-cut transparent stickers using AI with real-time background removal, white borders, meme captions, and clipboard/share support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

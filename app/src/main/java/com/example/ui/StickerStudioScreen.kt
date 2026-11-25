@@ -12,11 +12,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,8 +51,6 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -108,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ExportFormat
 import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
+import com.example.model.StickerHistoryItem
 import com.example.ui.theme.BrandGradientColors
 import com.example.ui.theme.Ink100
 import com.example.ui.theme.Ink300
@@ -125,7 +124,7 @@ import com.example.ui.theme.WarmCoral
 import com.example.viewmodel.StickerViewModel
 import com.example.viewmodel.UiEvent
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StickerStudioScreen(
     viewModel: StickerViewModel,
@@ -141,6 +140,7 @@ fun StickerStudioScreen(
     var showRawChromaKey by remember { mutableStateOf(false) }
     var showModelDropdown by remember { mutableStateOf(false) }
     var selectedToolTab by remember { mutableIntStateOf(0) }
+    var itemPendingDelete by remember { mutableStateOf<StickerHistoryItem?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
@@ -397,47 +397,6 @@ fun StickerStudioScreen(
                                 cursorColor = WarmCoral
                             )
                         )
-
-                        // Preset Prompts Carousel
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Quick Presets",
-                                style = MaterialTheme.typography.labelMedium.copy(color = Ink400)
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                viewModel.presetPrompts.forEach { preset ->
-                                    val isSelectedPreset = uiState.prompt == preset.prompt
-                                    AssistChip(
-                                        onClick = {
-                                            viewModel.selectPreset(preset)
-                                            focusManager.clearFocus()
-                                        },
-                                        shape = CircleShape,
-                                        label = {
-                                            Text(
-                                                text = "${preset.iconEmoji} ${preset.title}",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    color = if (isSelectedPreset) Ink100 else Ink300
-                                                )
-                                            )
-                                        },
-                                        colors = AssistChipDefaults.assistChipColors(
-                                            containerColor = if (isSelectedPreset) WarmCoral.copy(alpha = 0.16f) else Obsidian800,
-                                            labelColor = Ink100
-                                        ),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isSelectedPreset) WarmCoral.copy(alpha = 0.6f) else Obsidian700
-                                        )
-                                    )
-                                }
-                            }
-                        }
 
                         // Image Generation Model Selector Dropdown (Speed vs. Quality)
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -798,10 +757,20 @@ fun StickerStudioScreen(
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "Recent Stickers (${uiState.history.size})",
-                                style = MaterialTheme.typography.titleSmall.copy(color = Ink100)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Recent Stickers (${uiState.history.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(color = Ink100)
+                                )
+                                Text(
+                                    text = "Long-press to delete",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = Ink400)
+                                )
+                            }
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -810,6 +779,7 @@ fun StickerStudioScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(76.dp)
+                                            .testTag("history_item_${item.id}")
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(Obsidian950)
                                             .then(
@@ -827,7 +797,13 @@ fun StickerStudioScreen(
                                                     )
                                                 }
                                             )
-                                            .clickable { viewModel.selectHistoryItem(item) }
+                                            .combinedClickable(
+                                                onClick = { viewModel.selectHistoryItem(item) },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    itemPendingDelete = item
+                                                }
+                                            )
                                     ) {
                                         CheckerboardBackground(
                                             spacingPx = 14f,
@@ -892,6 +868,83 @@ fun StickerStudioScreen(
                     }
                 ) {
                     Text("Check API Key", color = WarmAmber)
+                }
+            }
+        )
+    }
+
+    // DELETE STICKER CONFIRMATION DIALOG
+    itemPendingDelete?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { itemPendingDelete = null },
+            containerColor = Obsidian900,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Delete Sticker?",
+                    style = MaterialTheme.typography.titleMedium.copy(color = Ink100)
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Obsidian950)
+                            .border(1.dp, Obsidian700, RoundedCornerShape(16.dp))
+                    ) {
+                        CheckerboardBackground(
+                            spacingPx = 14f,
+                            dotRadiusPx = 1.2f,
+                            backgroundColor = Obsidian950,
+                            dotColor = Obsidian700.copy(alpha = 0.65f)
+                        )
+                        Image(
+                            bitmap = pending.processedBitmap.asImageBitmap(),
+                            contentDescription = pending.prompt,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
+                        )
+                    }
+                    Text(
+                        text = "Remove this sticker from Recent Stickers?",
+                        style = MaterialTheme.typography.bodyMedium.copy(color = Ink300)
+                    )
+                    if (pending.prompt.isNotBlank()) {
+                        Text(
+                            text = pending.prompt,
+                            style = MaterialTheme.typography.labelSmall.copy(color = Ink400),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteHistoryItem(pending)
+                        itemPendingDelete = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("confirm_delete_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoseError,
+                        contentColor = Obsidian950
+                    )
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemPendingDelete = null }) {
+                    Text("Cancel", color = Ink400)
                 }
             }
         )
@@ -1124,31 +1177,12 @@ fun StickerCanvasCard(
                 }
             }
 
-            // Top-left Resolution Pill Badge
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp),
-                shape = CircleShape,
-                color = Obsidian900.copy(alpha = 0.82f),
-                border = BorderStroke(1.dp, Obsidian700)
-            ) {
-                Text(
-                    text = "512px",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = Ink300,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-
-            // Top-right Cutout / Raw Toggle Pill
+            // Top-left Cutout / Raw Toggle Pill
             if (rawBitmap != null) {
                 Surface(
                     onClick = onToggleRaw,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.TopStart)
                         .padding(12.dp),
                     shape = CircleShape,
                     color = Obsidian900.copy(alpha = 0.85f),

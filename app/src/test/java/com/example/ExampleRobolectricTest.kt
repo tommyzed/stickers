@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.example.util.BitmapProcessor
+import com.example.viewmodel.StickerViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -14,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -84,5 +87,24 @@ class ExampleRobolectricTest {
         assertEquals(0, Color.alpha(processed.getPixel(0, 0)))
         assertEquals(255, Color.alpha(processed.getPixel(100, 256)))
         assertEquals(255, Color.alpha(processed.getPixel(412, 256)))
+    }
+
+    @Test
+    fun `deleteHistoryItem removes item and clears active canvas when empty`() = runBlocking {
+        val viewModel = StickerViewModel()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (viewModel.uiState.value.history.isEmpty() && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        val firstItem = viewModel.uiState.value.history.firstOrNull()
+        assertNotNull(firstItem)
+
+        viewModel.deleteHistoryItem(firstItem!!)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+        assertEquals(null, viewModel.uiState.value.processedBitmap)
+        assertEquals(null, viewModel.uiState.value.rawBitmap)
     }
 }

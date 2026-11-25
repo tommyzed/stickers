@@ -26,12 +26,6 @@ enum class ExportFormat(val extension: String, val mimeType: String, val display
     WEBP("webp", "image/webp", "WebP (Sticker)")
 }
 
-data class PresetPrompt(
-    val title: String,
-    val prompt: String,
-    val iconEmoji: String
-)
-
 data class StickerHistoryItem(
     val id: String,
     val prompt: String,

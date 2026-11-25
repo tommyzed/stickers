@@ -9,7 +9,6 @@ import com.example.data.AiStickerRepository
 import com.example.model.ExportFormat
 import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
-import com.example.model.PresetPrompt
 import com.example.model.StickerHistoryItem
 import com.example.util.BitmapProcessor
 import com.example.util.ExportHelper
@@ -63,15 +62,6 @@ class StickerViewModel(
     private var generationJob: Job? = null
     private var enhanceJob: Job? = null
 
-    val presetPrompts = listOf(
-        PresetPrompt("Grumpy Cat", "A grumpy ginger cat in samurai armor holding a katana, bold graphic lines, vibrant sticker art", "🐱"),
-        PresetPrompt("Cyber Shiba", "Cyberpunk neon Shiba Inu wearing a glowing visor, sleek mecha details, sticker style", "🐕"),
-        PresetPrompt("Space Otter", "Cute astronaut otter floating and drinking bubble tea in zero gravity, vibrant die-cut sticker", "🦦"),
-        PresetPrompt("Vaporwave Tape", "Retro vaporwave cassette tape with palm trees and geometric neon sun, crisp vector sticker", "📼"),
-        PresetPrompt("Wizard Pizza", "Cozy bearded wizard casting magical sparkles over a slice of pepperoni pizza, vibrant sticker illustration", "🧙"),
-        PresetPrompt("Cool Chameleon", "Rainbow chameleon wearing 80s sunglasses riding a skateboard, clean sticker aesthetic", "🦎")
-    )
-
     init {
         // Initialize API key from BuildConfig (.env) if available
         val configKey = readBuildConfigApiKey()
@@ -119,10 +109,6 @@ class StickerViewModel(
                 apiKey = trimmed.ifBlank { fallbackKey }
             )
         }
-    }
-
-    fun selectPreset(preset: PresetPrompt) {
-        _uiState.update { it.copy(prompt = preset.prompt) }
     }
 
     fun onModelPreferenceChange(model: ImageModelPreference) {
@@ -347,6 +333,28 @@ class StickerViewModel(
             )
         }
         triggerReprocess()
+    }
+
+    fun deleteHistoryItem(item: StickerHistoryItem) {
+        reprocessJob?.cancel()
+        _uiState.update { current ->
+            val updatedHistory = current.history.filterNot { it.id == item.id }
+            val deletingActive = current.rawBitmap === item.rawBitmap
+            if (deletingActive) {
+                val nextItem = updatedHistory.firstOrNull()
+                current.copy(
+                    prompt = nextItem?.prompt ?: current.prompt,
+                    rawBitmap = nextItem?.rawBitmap,
+                    processedBitmap = nextItem?.processedBitmap,
+                    history = updatedHistory
+                )
+            } else {
+                current.copy(history = updatedHistory)
+            }
+        }
+        viewModelScope.launch {
+            _events.emit(UiEvent.ShowSnackbar("Removed from Recent Stickers"))
+        }
     }
 
     fun copyToClipboard(context: Context) {

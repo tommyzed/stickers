@@ -20,14 +20,14 @@ The UI uses a custom **Warm Obsidian + Coral & Amber** dark-mode design system b
   - Full Material 3 typography scale and edge-to-edge transparent dark system bars (`SystemBarStyle.dark` in `MainActivity.kt`).
 - **Hero Sticker Canvas (`StickerCanvasCard`, `CheckerboardBackground.kt`):**
   - Minimal Figma/Linear-style **dark dot-grid** transparency backdrop with a soft warm radial ambient glow behind the sticker.
-  - Pulsing Coral → Amber border while generating (`rememberInfiniteTransition`), spring scale + fade preview transitions (`AnimatedContent`), spinner-only busy overlay, and floating `512px` / `Cutout | Raw AI` toggle pills.
+  - Pulsing Coral → Amber border while generating (`rememberInfiniteTransition`), spring scale + fade preview transitions (`AnimatedContent`), spinner-only busy overlay, upper-left `Cutout | Raw AI` toggle pill, and upper-right **Save** pill when auto-save is disabled.
 - **Streamlined Creation Flow (`StickerStudioScreen.kt`):**
-  1. **Top Bar:** Gradient brand squircle, `AI Sticker Studio` header, and a pill API Key button (🔑) with green/amber active status dot.
+  1. **Top Bar:** Gradient brand squircle, `AI Sticker Studio` header, **Settings cog** (auto-save toggle), and pill API Key button (🔑) with green/amber active status dot.
   2. **Status Pill (`StageStatusBadge`):** Appears at the top during AI generation and completion.
   3. **Hero Canvas + Export Action Row:** Balanced `Copy` (`1.05f`, clipboard PNG for Gboard), `PNG` (`0.95f`), and `webp` (`1.15f`) buttons with haptic feedback and non-wrapping labels.
-  4. **Sticker Prompt Card:** Multi-line prompt editor, **Enhance (Gemini 4)** pill chip, scrollable Quick Presets, compact **Model Selector Dropdown** (`⚡ Fast` default / `💪🏽 Pro`), and full-width gradient **Generate!** button.
+  4. **Sticker Prompt Card:** Multi-line prompt editor, **Enhance (Gemini 4)** pill chip, compact **Model Selector Dropdown** (`⚡ Fast` default / `💪🏽 Pro`), and full-width gradient **Generate!** button.
   5. **Tool Controls Card:** Custom **segmented pill switcher** between **Border & Cutout** (Die-Cut White Outline `0–16 px` + Background Cutout Sensitivity `10–100`) and **Meme Captions** (Top & Bottom Impact text).
-  6. **Recent Stickers Gallery:** Horizontal strip of recent stickers with a Coral → Amber gradient ring around the currently selected item.
+  6. **Recent Stickers Gallery:** Unlimited disk-persisted strip of recent stickers (`filesDir/sticker_history/`) with a Coral → Amber gradient ring around the active item and long-press **Delete Sticker?** confirmation (unpaired from Google Photos).
 
 ---
 
@@ -46,7 +46,9 @@ The UI uses a custom **Warm Obsidian + Coral & Amber** dark-mode design system b
 2. **Auto-Trim & Full-Bleed Scaling (`trimTransparentBounds`, `applyDieCutBorder`):** Crops empty transparent margins and proportionally scales the subject to fill a `472×472` inner frame (`20 px` safety padding per edge so the up-to-`16 px` white die-cut outline never clips).
 3. **Die-Cut Border & Meme Captions:** Concentric radial dilation rings build a gap-free white sticker border, followed by optional centered white/black-stroked Impact captions (`drawMemeCaptions`).
 
-### 3. Export (`ExportHelper.kt`)
+### 3. Persistence, Google Photos & Export (`StickerHistoryStore.kt`, `ExportHelper.kt`)
+- **Unlimited Disk Persistence (`StickerHistoryStore.kt`):** Stores every generated sticker's lossless raw and processed PNGs plus prompt/timestamp metadata in app-private `filesDir/sticker_history/` (`history.json` manifest) along with Settings preferences (`SharedPreferences`). Swiping/restarting the app restores your full Recent Stickers history and edits; long-press **Delete** removes items from local disk without affecting Google Photos.
+- **Google Photos Device Folder (`Pictures/AI Sticker Studio`):** Uses Android `MediaStore` (`saveStickerToGallery`) so stickers land directly in Google Photos under **Collections → On this device → AI Sticker Studio** (zero storage permissions needed on Android 10+). Controlled from the **Settings (⚙️)** dialog: **Auto-save to Google Photos** defaults to on, or uncheck it to show a manual **Save** pill in the upper-right corner of the canvas.
 - **Copy:** Compresses to `clipboard_sticker.png` in app cache, exposes via `FileProvider`, and places a content URI on the system clipboard for direct Gboard/chat pasting.
 - **PNG:** Shares lossless `.png` (`image/png`) via Android share sheet.
 - **webp:** Shares lossless `.webp` (`image/webp`, 512×512) via Android share sheet for WhatsApp, Telegram, and Signal.
@@ -58,15 +60,16 @@ The UI uses a custom **Warm Obsidian + Coral & Amber** dark-mode design system b
 | File | Responsibility |
 | :--- | :--- |
 | [MainActivity.kt](app/src/main/java/com/example/MainActivity.kt) | Entry point, edge-to-edge dark system bars (`SystemBarStyle.dark`), Compose root |
-| [StickerModels.kt](app/src/main/java/com/example/model/StickerModels.kt) | `GenerationStage`, `ImageModelPreference` (`FAST` / `PRO`), `ExportFormat`, `PresetPrompt`, `StickerHistoryItem` |
+| [StickerModels.kt](app/src/main/java/com/example/model/StickerModels.kt) | `GenerationStage`, `ImageModelPreference` (`FAST` / `PRO`), `ExportFormat`, `StickerHistoryItem` |
 | [AiStickerRepository.kt](app/src/main/java/com/example/data/AiStickerRepository.kt) | Nano Banana 2.1 / Pro, Imagen 3 fallback, and Gemini 4 prompt enhancement (`Interactions API`) |
-| [StickerViewModel.kt](app/src/main/java/com/example/viewmodel/StickerViewModel.kt) | `StickerUiState`, presets, model selection, async generation/enhancement, debounced reprocessing, export |
+| [StickerHistoryStore.kt](app/src/main/java/com/example/data/StickerHistoryStore.kt) | Unlimited local PNG + JSON history persistence and `autoSaveToPhotos` preference storage |
+| [StickerViewModel.kt](app/src/main/java/com/example/viewmodel/StickerViewModel.kt) | `StickerUiState`, model selection, async generation/enhancement, disk restore, delete, Photos save & export |
 | [BitmapProcessor.kt](app/src/main/java/com/example/util/BitmapProcessor.kt) | 512×512 BFS background removal, auto-trim + aspect-preserving upscale, radial white die-cut border, captions |
-| [ExportHelper.kt](app/src/main/java/com/example/util/ExportHelper.kt) | `FileProvider` PNG clipboard copy and PNG / lossless WebP Android Share intents |
-| [StickerStudioScreen.kt](app/src/main/java/com/example/ui/StickerStudioScreen.kt) | Jetpack Compose UI (canvas, export row, prompt card, segmented tools, history strip, dialogs) |
+| [ExportHelper.kt](app/src/main/java/com/example/util/ExportHelper.kt) | `MediaStore` gallery saver (`Pictures/AI Sticker Studio`), `FileProvider` clipboard copy, PNG/WebP share intents |
+| [StickerStudioScreen.kt](app/src/main/java/com/example/ui/StickerStudioScreen.kt) | Jetpack Compose UI (canvas, export row, prompt card, segmented tools, history strip, settings/delete/key dialogs) |
 | [CheckerboardBackground.kt](app/src/main/java/com/example/ui/CheckerboardBackground.kt) | Minimal dark dot-grid transparency backdrop |
 | [Color.kt](app/src/main/java/com/example/ui/theme/Color.kt) · [Theme.kt](app/src/main/java/com/example/ui/theme/Theme.kt) · [Type.kt](app/src/main/java/com/example/ui/theme/Type.kt) | Warm Obsidian + Coral & Amber color tokens, Material 3 dark scheme, typography scale |
-| [ExampleRobolectricTest.kt](app/src/test/java/com/example/ExampleRobolectricTest.kt) | Robolectric (`@GraphicsMode(NATIVE)`) tests for app context, chroma keying, auto-crop upscaling, and outline processing |
+| [ExampleRobolectricTest.kt](app/src/test/java/com/example/ExampleRobolectricTest.kt) | Robolectric (`@GraphicsMode(NATIVE)`) tests for app context, chroma keying, auto-crop, persistence, settings, and delete |
 
 ---
 

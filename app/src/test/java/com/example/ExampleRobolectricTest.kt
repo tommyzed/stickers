@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.StickerHistoryStore
+import com.example.model.StickerHistoryItem
 import com.example.util.BitmapProcessor
 import com.example.viewmodel.StickerViewModel
 import kotlinx.coroutines.runBlocking
@@ -19,6 +22,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -91,7 +96,9 @@ class ExampleRobolectricTest {
 
     @Test
     fun `deleteHistoryItem removes item and clears active canvas when empty`() = runBlocking {
-        val viewModel = StickerViewModel()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        File(app.filesDir, "sticker_history").deleteRecursively()
+        val viewModel = StickerViewModel(app)
         val deadline = System.currentTimeMillis() + 5_000
         while (viewModel.uiState.value.history.isEmpty() && System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -106,5 +113,52 @@ class ExampleRobolectricTest {
         assertTrue(viewModel.uiState.value.history.isEmpty())
         assertEquals(null, viewModel.uiState.value.processedBitmap)
         assertEquals(null, viewModel.uiState.value.rawBitmap)
+    }
+
+    @Test
+    fun `StickerHistoryStore persists unlimited items across reload and deletes from disk`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val historyDir = File(app.filesDir, "sticker_history")
+        historyDir.deleteRecursively()
+
+        val store = StickerHistoryStore(app)
+        val sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        for (i in 1..12) {
+            store.saveOrInsertTop(
+                StickerHistoryItem(
+                    id = "item_$i",
+                    prompt = "Prompt $i",
+                    rawBitmap = sample,
+                    processedBitmap = sample,
+                    timestamp = 1000L + i
+                )
+            )
+        }
+
+        val reloaded = StickerHistoryStore(app).loadAll()
+        assertEquals(12, reloaded.size)
+        assertEquals("item_12", reloaded.first().id)
+        assertEquals("item_1", reloaded.last().id)
+
+        StickerHistoryStore(app).delete("item_5")
+        val afterDelete = StickerHistoryStore(app).loadAll()
+        assertEquals(11, afterDelete.size)
+        assertTrue(afterDelete.none { it.id == "item_5" })
+        assertTrue(!File(historyDir, "item_5_raw.png").exists())
+        assertTrue(!File(historyDir, "item_5_processed.png").exists())
+    }
+
+    @Test
+    fun `StickerViewModel persists autoSaveToPhotos setting across instances`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        File(app.filesDir, "sticker_history").deleteRecursively()
+        StickerHistoryStore(app).setAutoSaveToPhotos(true)
+
+        val vm1 = StickerViewModel(app)
+        assertTrue(vm1.uiState.value.autoSaveToPhotos)
+        vm1.onAutoSaveToPhotosChange(false)
+
+        val vm2 = StickerViewModel(app)
+        assertTrue(!vm2.uiState.value.autoSaveToPhotos)
     }
 }

@@ -1,11 +1,13 @@
 package com.example.viewmodel
 
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.AiStickerRepository
+import com.example.data.StickerHistoryStore
 import com.example.model.ExportFormat
 import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
@@ -27,6 +29,7 @@ import java.util.UUID
 data class StickerUiState(
     val prompt: String = "A grumpy ginger cat in samurai armor holding a katana, bold graphic lines",
     val selectedModel: ImageModelPreference = ImageModelPreference.FAST,
+    val autoSaveToPhotos: Boolean = true,
     val isEnhancingPrompt: Boolean = false,
     val stage: GenerationStage = GenerationStage.IDLE,
     val stageMessage: String = "",
@@ -49,8 +52,16 @@ sealed interface UiEvent {
 }
 
 class StickerViewModel(
-    private val repository: AiStickerRepository = AiStickerRepository()
-) : ViewModel() {
+    application: Application,
+    private val repository: AiStickerRepository = AiStickerRepository(),
+    private val historyStore: StickerHistoryStore = StickerHistoryStore(application)
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(
+        application = application,
+        repository = AiStickerRepository(),
+        historyStore = StickerHistoryStore(application)
+    )
 
     private val _uiState = MutableStateFlow(StickerUiState())
     val uiState: StateFlow<StickerUiState> = _uiState.asStateFlow()
@@ -63,18 +74,41 @@ class StickerViewModel(
     private var enhanceJob: Job? = null
 
     init {
-        // Initialize API key from BuildConfig (.env) if available
         val configKey = readBuildConfigApiKey()
         val initialKey = if (configKey.isNotBlank() && configKey != "MY_GEMINI_API_KEY") configKey else ""
+        val autoSavePref = historyStore.getAutoSaveToPhotos()
         _uiState.update {
             it.copy(
                 apiKey = initialKey,
-                hasBuildConfigKey = initialKey.isNotBlank()
+                hasBuildConfigKey = initialKey.isNotBlank(),
+                autoSaveToPhotos = autoSavePref
             )
         }
 
-        // Start with instant demo so the user immediately sees a working canvas on first launch!
-        generateInstantDemo()
+        // Restore persisted stickers from disk; fall back to starter demo only on an empty history
+        viewModelScope.launch {
+            val savedItems = historyStore.loadAll()
+            if (savedItems.isNotEmpty()) {
+                val newest = savedItems.first()
+                _uiState.update {
+                    it.copy(
+                        prompt = newest.prompt.ifBlank { it.prompt },
+                        rawBitmap = newest.rawBitmap,
+                        processedBitmap = newest.processedBitmap,
+                        history = savedItems,
+                        stage = GenerationStage.IDLE,
+                        stageMessage = ""
+                    )
+                }
+            } else {
+                generateInstantDemo()
+            }
+        }
+    }
+
+    fun onAutoSaveToPhotosChange(enabled: Boolean) {
+        historyStore.setAutoSaveToPhotos(enabled)
+        _uiState.update { it.copy(autoSaveToPhotos = enabled) }
     }
 
     fun onPromptChange(newPrompt: String) {
@@ -283,10 +317,26 @@ class StickerViewModel(
                         isBusy = false,
                         stage = GenerationStage.COMPLETED,
                         stageMessage = "AI Sticker Created!",
-                        history = listOf(historyItem) + current.history.take(9)
+                        history = listOf(historyItem) + current.history
                     )
                 }
-                _events.emit(UiEvent.ShowSnackbar("Sticker created! Tap Copy or Share to use it."))
+
+                historyStore.saveOrInsertTop(historyItem)
+
+                if (_uiState.value.autoSaveToPhotos) {
+                    val saveResult = ExportHelper.saveStickerToGallery(getApplication(), processed, prompt)
+                    if (saveResult.isSuccess) {
+                        _events.emit(UiEvent.ShowSnackbar("Sticker created & saved to Photos (AI Sticker Studio)!"))
+                    } else {
+                        _events.emit(
+                            UiEvent.ShowSnackbar(
+                                "Sticker created! (Could not auto-save to Photos: ${saveResult.exceptionOrNull()?.message})"
+                            )
+                        )
+                    }
+                } else {
+                    _events.emit(UiEvent.ShowSnackbar("Sticker created! Tap Save, Copy, or Share."))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -312,14 +362,23 @@ class StickerViewModel(
                 topCaption = _uiState.value.topCaption,
                 bottomCaption = _uiState.value.bottomCaption
             )
+            val updatedIds = mutableListOf<String>()
             _uiState.update { current ->
                 val updatedHistory = current.history.map { item ->
-                    if (item.rawBitmap === raw) item.copy(processedBitmap = processed) else item
+                    if (item.rawBitmap === raw) {
+                        updatedIds.add(item.id)
+                        item.copy(processedBitmap = processed)
+                    } else {
+                        item
+                    }
                 }
                 current.copy(
                     processedBitmap = processed,
                     history = updatedHistory
                 )
+            }
+            for (itemId in updatedIds) {
+                historyStore.updateProcessedBitmap(itemId, processed)
             }
         }
     }
@@ -353,7 +412,21 @@ class StickerViewModel(
             }
         }
         viewModelScope.launch {
+            historyStore.delete(item.id)
             _events.emit(UiEvent.ShowSnackbar("Removed from Recent Stickers"))
+        }
+    }
+
+    fun saveCurrentStickerToPhotos(context: Context) {
+        val bitmap = _uiState.value.processedBitmap ?: return
+        val prompt = _uiState.value.prompt
+        viewModelScope.launch {
+            val result = ExportHelper.saveStickerToGallery(context, bitmap, prompt)
+            if (result.isSuccess) {
+                _events.emit(UiEvent.ShowSnackbar("Saved to Google Photos folder (Pictures/AI Sticker Studio)!"))
+            } else {
+                _events.emit(UiEvent.ShowSnackbar("Failed to save to Photos: ${result.exceptionOrNull()?.message}"))
+            }
         }
     }
 

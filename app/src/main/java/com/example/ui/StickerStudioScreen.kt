@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -55,6 +57,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -137,6 +141,7 @@ fun StickerStudioScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showKeyDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var showRawChromaKey by remember { mutableStateOf(false) }
     var showModelDropdown by remember { mutableStateOf(false) }
     var selectedToolTab by remember { mutableIntStateOf(0) }
@@ -208,38 +213,62 @@ fun StickerStudioScreen(
                 },
                 actions = {
                     val hasKey = uiState.apiKey.isNotBlank()
-                    Surface(
-                        onClick = { showKeyDialog = true },
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .testTag("api_key_button"),
-                        shape = CircleShape,
-                        color = Obsidian800,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasKey) NeonMint.copy(alpha = 0.45f) else WarmAmber.copy(alpha = 0.55f)
-                        )
+                    Row(
+                        modifier = Modifier.padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            onClick = { showSettingsDialog = true },
+                            modifier = Modifier.testTag("settings_button"),
+                            shape = CircleShape,
+                            color = Obsidian800,
+                            border = BorderStroke(1.dp, Obsidian700)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Box(
+                                modifier = Modifier.padding(8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (hasKey) NeonMint else WarmAmber)
-                                )
                                 Icon(
-                                    imageVector = Icons.Default.Key,
-                                    contentDescription = "API Key Configuration",
-                                    tint = if (hasKey) Ink100 else WarmAmber,
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = Ink100,
                                     modifier = Modifier.size(16.dp)
                                 )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showKeyDialog = true },
+                            modifier = Modifier.testTag("api_key_button"),
+                            shape = CircleShape,
+                            color = Obsidian800,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasKey) NeonMint.copy(alpha = 0.45f) else WarmAmber.copy(alpha = 0.55f)
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hasKey) NeonMint else WarmAmber)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Key,
+                                        contentDescription = "API Key Configuration",
+                                        tint = if (hasKey) Ink100 else WarmAmber,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -272,7 +301,12 @@ fun StickerStudioScreen(
                     processedBitmap = uiState.processedBitmap,
                     showRaw = showRawChromaKey,
                     isBusy = uiState.isBusy,
-                    onToggleRaw = { showRawChromaKey = !showRawChromaKey }
+                    showManualSaveButton = !uiState.autoSaveToPhotos && uiState.processedBitmap != null,
+                    onToggleRaw = { showRawChromaKey = !showRawChromaKey },
+                    onSaveToPhotos = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.saveCurrentStickerToPhotos(context)
+                    }
                 )
 
                 // EXPORT & CLIPBOARD ACTION ROW
@@ -962,6 +996,15 @@ fun StickerStudioScreen(
             }
         )
     }
+
+    // SETTINGS DIALOG
+    if (showSettingsDialog) {
+        SettingsDialog(
+            autoSaveToPhotos = uiState.autoSaveToPhotos,
+            onAutoSaveChange = { viewModel.onAutoSaveToPhotosChange(it) },
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -1059,7 +1102,9 @@ fun StickerCanvasCard(
     processedBitmap: Bitmap?,
     showRaw: Boolean,
     isBusy: Boolean,
-    onToggleRaw: () -> Unit
+    showManualSaveButton: Boolean = false,
+    onToggleRaw: () -> Unit,
+    onSaveToPhotos: () -> Unit = {}
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "canvas_glow")
     val pulseAlpha by infiniteTransition.animateFloat(
@@ -1207,6 +1252,40 @@ fun StickerCanvasCard(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = if (showRaw) WarmAmber else Ink300,
                                 fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Top-right Manual Save Pill (shown when auto-save to Google Photos is off)
+            if (showManualSaveButton && !isBusy) {
+                Surface(
+                    onClick = onSaveToPhotos,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .testTag("save_to_photos_button"),
+                    shape = CircleShape,
+                    color = WarmAmber.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, WarmAmber.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SaveAlt,
+                            contentDescription = "Save to Google Photos folder",
+                            tint = WarmAmber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Save",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = WarmAmber,
+                                fontWeight = FontWeight.Bold
                             )
                         )
                     }
@@ -1396,6 +1475,93 @@ fun ApiKeyDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = Ink400)
+            }
+        }
+    )
+}
+
+@Composable
+fun SettingsDialog(
+    autoSaveToPhotos: Boolean,
+    onAutoSaveChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Obsidian900,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = null, tint = WarmCoral)
+                Text("Settings", color = Ink100, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    onClick = { onAutoSaveChange(!autoSaveToPhotos) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("autosave_checkbox_row"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Obsidian800,
+                    border = BorderStroke(1.dp, Obsidian700)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Checkbox(
+                            checked = autoSaveToPhotos,
+                            onCheckedChange = onAutoSaveChange,
+                            modifier = Modifier.testTag("autosave_checkbox"),
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = WarmCoral,
+                                checkmarkColor = Obsidian950,
+                                uncheckedColor = Ink400
+                            )
+                        )
+                        Column(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Auto-save to Google Photos",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = Ink100,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                            Text(
+                                text = "Automatically save each generated sticker to Pictures/AI Sticker Studio. Turn off to show a manual Save button instead.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = Ink400)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Tip: Turn on Back up for the 'AI Sticker Studio' device folder in Google Photos to sync stickers to your cloud. Deleting from Recent Stickers does not remove files from Google Photos.",
+                    style = MaterialTheme.typography.labelSmall.copy(color = Ink400)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WarmCoral,
+                    contentColor = Obsidian950
+                )
+            ) {
+                Text("Done", fontWeight = FontWeight.Bold)
             }
         }
     )

@@ -1167,17 +1167,23 @@ fun StickerCanvasCard(
                 )
             }
 
-            // Animated sticker preview
+            // Animated sticker preview vs. custom diffusion-bit generation animation
             val activeBitmap = if (showRaw) rawBitmap else processedBitmap
             AnimatedContent(
-                targetState = activeBitmap,
+                targetState = Pair(isBusy, activeBitmap),
                 transitionSpec = {
-                    (fadeIn(tween(220)) + scaleIn(initialScale = 0.94f, animationSpec = tween(220)))
-                        .togetherWith(fadeOut(tween(150)))
+                    (fadeIn(tween(260)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260)))
+                        .togetherWith(fadeOut(tween(180)))
                 },
                 label = "sticker_preview"
-            ) { bitmapToDraw ->
-                if (bitmapToDraw != null) {
+            ) { (busy, bitmapToDraw) ->
+                if (busy) {
+                    StickerGenerationAnimation(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp)
+                    )
+                } else if (bitmapToDraw != null) {
                     Image(
                         bitmap = bitmapToDraw.asImageBitmap(),
                         contentDescription = "Active Sticker Canvas",
@@ -1206,24 +1212,8 @@ fun StickerCanvasCard(
                 }
             }
 
-            // BUSY LOADING OVERLAY (spinner only; top badge shows text status)
-            if (isBusy) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Obsidian950.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = WarmCoral,
-                        modifier = Modifier.size(44.dp),
-                        strokeWidth = 3.dp
-                    )
-                }
-            }
-
             // Top-left Cutout / Raw Toggle Pill
-            if (rawBitmap != null) {
+            if (rawBitmap != null && !isBusy) {
                 Surface(
                     onClick = onToggleRaw,
                     modifier = Modifier

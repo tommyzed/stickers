@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,11 +46,14 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -96,10 +101,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -110,6 +118,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ExportFormat
 import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
+import com.example.model.StickerError
 import com.example.model.StickerHistoryItem
 import com.example.ui.theme.BrandGradientColors
 import com.example.ui.theme.Ink100
@@ -292,7 +301,15 @@ fun StickerStudioScreen(
             ) {
                 // STAGE PROGRESS INDICATOR PILL
                 if (uiState.isBusy || uiState.stage == GenerationStage.COMPLETED) {
-                    StageStatusBadge(stage = uiState.stage, message = uiState.stageMessage)
+                    StageStatusBadge(
+                        stage = uiState.stage,
+                        message = uiState.stageMessage,
+                        isBusy = uiState.isBusy,
+                        onCancel = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.cancelGeneration()
+                        }
+                    )
                 }
 
                 // HERO CANVAS PREVIEW
@@ -865,44 +882,13 @@ fun StickerStudioScreen(
     }
 
     // ERROR ALERT DIALOG
-    if (uiState.errorMessage != null) {
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissError() },
-            containerColor = Obsidian900,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = "Generation Notice",
-                    style = MaterialTheme.typography.titleMedium.copy(color = RoseError)
-                )
-            },
-            text = {
-                Text(
-                    text = uiState.errorMessage ?: "",
-                    style = MaterialTheme.typography.bodyMedium.copy(color = Ink300)
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.dismissError() },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = WarmCoral,
-                        contentColor = Obsidian950
-                    )
-                ) {
-                    Text("OK", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.dismissError()
-                        showKeyDialog = true
-                    }
-                ) {
-                    Text("Check API Key", color = WarmAmber)
-                }
+    uiState.error?.let { currentError ->
+        ErrorNoticeDialog(
+            error = currentError,
+            onDismiss = { viewModel.dismissError() },
+            onCheckApiKey = {
+                viewModel.dismissError()
+                showKeyDialog = true
             }
         )
     }
@@ -1048,7 +1034,12 @@ private fun SegmentedPillTab(
 }
 
 @Composable
-fun StageStatusBadge(stage: GenerationStage, message: String) {
+fun StageStatusBadge(
+    stage: GenerationStage,
+    message: String,
+    isBusy: Boolean = false,
+    onCancel: () -> Unit = {}
+) {
     val accentColor = when (stage) {
         GenerationStage.STAGE_1_PRO_IMAGE -> WarmAmber
         GenerationStage.STAGE_2_NANO_BANANA -> WarmCoral
@@ -1076,22 +1067,57 @@ fun StageStatusBadge(stage: GenerationStage, message: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (stage != GenerationStage.COMPLETED && stage != GenerationStage.FAILED && stage != GenerationStage.IDLE) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
-                    color = accentColor
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (stage != GenerationStage.COMPLETED && stage != GenerationStage.FAILED && stage != GenerationStage.IDLE) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = accentColor
+                    )
+                }
+                Text(
+                    text = message.ifBlank { stage.label },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = textColor,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = message.ifBlank { stage.label },
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = textColor,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+
+            if (isBusy && stage != GenerationStage.COMPLETED && stage != GenerationStage.FAILED && stage != GenerationStage.IDLE) {
+                Surface(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("stop_generation_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFDC2626)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Stop,
+                            contentDescription = "Stop generation",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Stop",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1553,6 +1579,156 @@ fun SettingsDialog(
             ) {
                 Text("Done", fontWeight = FontWeight.Bold)
             }
+        }
+    )
+}
+
+@Composable
+fun ErrorNoticeDialog(
+    error: StickerError,
+    onDismiss: () -> Unit,
+    onCheckApiKey: () -> Unit
+) {
+    var showDetails by remember(error) { mutableStateOf(false) }
+    var copiedDetails by remember(error) { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Obsidian900,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Text(
+                text = error.title,
+                style = MaterialTheme.typography.titleMedium.copy(color = RoseError)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = error.message,
+                    style = MaterialTheme.typography.bodyMedium.copy(color = Ink300)
+                )
+
+                val details = error.technicalDetails
+                if (!details.isNullOrBlank()) {
+                    Surface(
+                        onClick = { showDetails = !showDetails },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("error_details_toggle"),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Obsidian800,
+                        border = BorderStroke(1.dp, Obsidian700)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Developer details",
+                                style = MaterialTheme.typography.labelMedium.copy(color = Ink400)
+                            )
+                            Icon(
+                                imageVector = if (showDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showDetails) "Hide developer details" else "Show developer details",
+                                tint = Ink400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showDetails) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Obsidian950)
+                                .border(1.dp, Obsidian700, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Raw response",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = Ink600)
+                                )
+                                Surface(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(details))
+                                        copiedDetails = true
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Obsidian800
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy developer details",
+                                            tint = if (copiedDetails) NeonMint else Ink400,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (copiedDetails) "Copied" else "Copy",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = if (copiedDetails) NeonMint else Ink400
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = details,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = Ink400,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WarmCoral,
+                    contentColor = Obsidian950
+                )
+            ) {
+                Text("OK", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = if (error.showApiKeyAction) {
+            {
+                TextButton(onClick = onCheckApiKey) {
+                    Text("Check API Key", color = WarmAmber)
+                }
+            }
+        } else {
+            null
         }
     )
 }

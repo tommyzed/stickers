@@ -7,10 +7,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.AiStickerRepository
+import com.example.data.PromptBlockedException
 import com.example.data.StickerHistoryStore
 import com.example.model.ExportFormat
 import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
+import com.example.model.StickerError
 import com.example.model.StickerHistoryItem
 import com.example.util.BitmapProcessor
 import com.example.util.ExportHelper
@@ -24,6 +26,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.UUID
 
 data class StickerUiState(
@@ -43,7 +47,7 @@ data class StickerUiState(
     val apiKey: String = "",
     val hasBuildConfigKey: Boolean = false,
     val history: List<StickerHistoryItem> = emptyList(),
-    val errorMessage: String? = null
+    val error: StickerError? = null
 )
 
 sealed interface UiEvent {
@@ -152,7 +156,14 @@ class StickerViewModel(
     fun enhancePrompt() {
         val currentPrompt = _uiState.value.prompt.trim()
         if (currentPrompt.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Enter a short idea first to enhance it.") }
+            _uiState.update {
+                it.copy(
+                    error = StickerError(
+                        title = "Add a Prompt",
+                        message = "Enter a short idea first to enhance it."
+                    )
+                )
+            }
             return
         }
 
@@ -165,7 +176,7 @@ class StickerViewModel(
             _uiState.update {
                 it.copy(
                     isEnhancingPrompt = true,
-                    errorMessage = null
+                    error = null
                 )
             }
             try {
@@ -183,7 +194,7 @@ class StickerViewModel(
                 _uiState.update {
                     it.copy(
                         isEnhancingPrompt = false,
-                        errorMessage = e.localizedMessage ?: "Failed to enhance prompt."
+                        error = classifyError(e, "Couldn't enhance your prompt right now.")
                     )
                 }
             }
@@ -199,7 +210,7 @@ class StickerViewModel(
                     isBusy = true,
                     stage = GenerationStage.KEYING_PROCESSING,
                     stageMessage = "Generating instant demo sticker...",
-                    errorMessage = null
+                    error = null
                 )
             }
             try {
@@ -236,7 +247,7 @@ class StickerViewModel(
                     it.copy(
                         isBusy = false,
                         stage = GenerationStage.FAILED,
-                        errorMessage = "Error creating demo: ${e.localizedMessage}"
+                        error = classifyError(e, "Could not create starter demo sticker.")
                     )
                 }
             }
@@ -246,7 +257,14 @@ class StickerViewModel(
     fun generateAiSticker() {
         val prompt = _uiState.value.prompt.trim()
         if (prompt.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Please enter a description for your sticker.") }
+            _uiState.update {
+                it.copy(
+                    error = StickerError(
+                        title = "Add a Prompt",
+                        message = "Describe the sticker you'd like to create first."
+                    )
+                )
+            }
             return
         }
 
@@ -269,7 +287,7 @@ class StickerViewModel(
                     isBusy = true,
                     stage = initialStage,
                     stageMessage = initialStage.label,
-                    errorMessage = null
+                    error = null
                 )
             }
 
@@ -344,10 +362,26 @@ class StickerViewModel(
                     it.copy(
                         isBusy = false,
                         stage = GenerationStage.FAILED,
-                        errorMessage = e.localizedMessage ?: "Failed to generate sticker."
+                        error = classifyError(e, "Couldn't create your sticker right now. Please try again.")
                     )
                 }
             }
+        }
+    }
+
+    fun cancelGeneration() {
+        generationJob?.cancel()
+        generationJob = null
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                stage = GenerationStage.IDLE,
+                stageMessage = "",
+                error = null
+            )
+        }
+        viewModelScope.launch {
+            _events.emit(UiEvent.ShowSnackbar("Generation stopped"))
         }
     }
 
@@ -453,7 +487,86 @@ class StickerViewModel(
     }
 
     fun dismissError() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(error = null) }
+    }
+
+    companion object {
+        fun classifyError(throwable: Throwable, fallbackMessage: String): StickerError {
+            val raw = throwable.localizedMessage ?: throwable.message ?: throwable.javaClass.simpleName
+            val lower = raw.lowercase()
+
+            if (throwable is PromptBlockedException ||
+                lower.contains("image generation blocked") ||
+                lower.contains("modify your input") ||
+                lower.contains("safety") ||
+                lower.contains("prohibited")
+            ) {
+                return StickerError(
+                    title = "Prompt Couldn't Be Generated",
+                    message = "The AI safety filter blocked this prompt — this often happens with real people, celebrities, copyrighted characters, or restricted themes. Try describing an original character or style instead.",
+                    technicalDetails = raw,
+                    showApiKeyAction = false
+                )
+            }
+
+            if (throwable is IllegalArgumentException && lower.contains("api key is missing")) {
+                return StickerError(
+                    title = "API Key Needed",
+                    message = "Add your Gemini API key using the key icon at the top to generate stickers.",
+                    technicalDetails = null,
+                    showApiKeyAction = true
+                )
+            }
+
+            if (lower.contains("http 429") ||
+                lower.contains("resource_exhausted") ||
+                lower.contains("quota") ||
+                lower.contains("rate limit") ||
+                lower.contains("ai.dev")
+            ) {
+                return StickerError(
+                    title = "API Limit Reached",
+                    message = "Your Gemini API key hit a rate limit or quota restriction. Wait a moment and try again, or check your plan in Google AI Studio.",
+                    technicalDetails = raw,
+                    showApiKeyAction = true
+                )
+            }
+
+            if (lower.contains("http 401") ||
+                lower.contains("http 403") ||
+                lower.contains("unauthenticated") ||
+                lower.contains("permission_denied") ||
+                lower.contains("api_key_invalid")
+            ) {
+                return StickerError(
+                    title = "API Key Issue",
+                    message = "Your Gemini API key couldn't access the image model. Double-check your key or billing setup in Google AI Studio.",
+                    technicalDetails = raw,
+                    showApiKeyAction = true
+                )
+            }
+
+            if (throwable is UnknownHostException ||
+                throwable is SocketTimeoutException ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("timeout") ||
+                lower.contains("failed to connect")
+            ) {
+                return StickerError(
+                    title = "Connection Problem",
+                    message = "Couldn't reach the image generation servers. Check your internet connection and try again.",
+                    technicalDetails = raw,
+                    showApiKeyAction = false
+                )
+            }
+
+            return StickerError(
+                title = "Couldn't Create Sticker",
+                message = fallbackMessage,
+                technicalDetails = raw,
+                showApiKeyAction = true
+            )
+        }
     }
 
     private fun readBuildConfigApiKey(): String {

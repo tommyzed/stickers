@@ -7,16 +7,27 @@ import com.example.model.GenerationStage
 import com.example.model.ImageModelPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class PromptBlockedException(
+    val modelName: String,
+    val rawDetail: String
+) : IOException("$modelName: $rawDetail")
 
 class AiStickerRepository {
 
@@ -140,11 +151,15 @@ class AiStickerRepository {
                     if (bitmap != null) return@withContext bitmap
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: PromptBlockedException) {
+                    throw e
                 } catch (e: Exception) {
                     errors.add("Stage 3 ($model): ${e.localizedMessage ?: e.message}")
                 }
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: PromptBlockedException) {
             throw e
         } catch (e: Exception) {
             errors.add("Stage 3: ${e.localizedMessage ?: e.message}")
@@ -236,7 +251,7 @@ class AiStickerRepository {
         )
     }
 
-    private inline fun tryGenerateInteractionsStage(
+    private suspend inline fun tryGenerateInteractionsStage(
         stage: GenerationStage,
         models: List<String>,
         fullPrompt: String,
@@ -253,11 +268,15 @@ class AiStickerRepository {
                     if (bitmap != null) return bitmap
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: PromptBlockedException) {
+                    throw e
                 } catch (e: Exception) {
                     errors.add("$stageLabel ($model): ${e.localizedMessage ?: e.message}")
                 }
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: PromptBlockedException) {
             throw e
         } catch (e: Exception) {
             errors.add("$stageLabel: ${e.localizedMessage ?: e.message}")
@@ -309,7 +328,7 @@ class AiStickerRepository {
      * Calls the Gemini Interactions API (`POST /v1beta/interactions` with `Api-Revision: 2026-05-20`)
      * with both `?key=` query param and `x-goog-api-key` header for maximum gateway compatibility.
      */
-    private fun callInteractionsImageGeneration(
+    private suspend fun callInteractionsImageGeneration(
         modelName: String,
         prompt: String,
         apiKey: String
@@ -334,10 +353,14 @@ class AiStickerRepository {
             .post(interactionsJson.toString().toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        httpClient.awaitResponse(request).use { response ->
             val bodyString = response.body?.string() ?: throw IOException("Empty response from $modelName")
             if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code}: ${extractApiErrorMessage(bodyString)}")
+                val detail = extractApiErrorMessage(bodyString)
+                if (isPromptPolicyBlock(response.code, detail)) {
+                    throw PromptBlockedException(modelName, "HTTP ${response.code}: $detail")
+                }
+                throw IOException("HTTP ${response.code}: $detail")
             }
 
             val bitmap = parseImageFromInteractionsResponse(bodyString)
@@ -389,7 +412,7 @@ class AiStickerRepository {
     /**
      * Calls Google Imagen 3 via `:predict`. Highly reliable on Google AI Studio API keys.
      */
-    private fun callImagenPredict(
+    private suspend fun callImagenPredict(
         modelName: String,
         prompt: String,
         apiKey: String
@@ -425,7 +448,7 @@ class AiStickerRepository {
                 .build()
 
             try {
-                httpClient.newCall(request).execute().use { response ->
+                httpClient.awaitResponse(request).use { response ->
                     val bodyString = response.body?.string() ?: throw IOException("Empty response from $modelName")
                     if (response.isSuccessful) {
                         val json = JSONObject(bodyString)
@@ -439,8 +462,14 @@ class AiStickerRepository {
                             }
                         }
                     }
-                    lastException = IOException("HTTP ${response.code}: ${extractApiErrorMessage(bodyString)}")
+                    val detail = extractApiErrorMessage(bodyString)
+                    if (isPromptPolicyBlock(response.code, detail)) {
+                        throw PromptBlockedException(modelName, "HTTP ${response.code}: $detail")
+                    }
+                    lastException = IOException("HTTP ${response.code}: $detail")
                 }
+            } catch (e: PromptBlockedException) {
+                throw e
             } catch (e: IOException) {
                 lastException = e
             }
@@ -448,14 +477,53 @@ class AiStickerRepository {
         throw lastException ?: IOException("Failed to generate image with $modelName")
     }
 
+    /**
+     * Awaits an OkHttp call asynchronously and aborts the underlying socket immediately on coroutine cancellation.
+     */
+    private suspend fun OkHttpClient.awaitResponse(request: Request): Response =
+        suspendCancellableCoroutine { continuation ->
+            val call = newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isCancelled) {
+                        response.close()
+                        return
+                    }
+                    continuation.resume(response)
+                }
+
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!continuation.isCancelled) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+            })
+        }
+
+    private fun isPromptPolicyBlock(httpCode: Int, detail: String): Boolean {
+        if (httpCode != 400) return false
+        val lower = detail.lowercase()
+        return lower.contains("image generation blocked") ||
+            lower.contains("modify your input") ||
+            lower.contains("safety") ||
+            lower.contains("prohibited") ||
+            lower.contains("policy")
+    }
+
     private fun extractApiErrorMessage(rawResponse: String): String {
         return try {
             val json = JSONObject(rawResponse)
             val error = json.optJSONObject("error")
             if (error != null) {
-                val msg = error.optString("message")
-                val status = error.optString("status")
-                if (msg.isNotBlank()) "$status: $msg" else status
+                val msg = error.optString("message").trim()
+                val status = error.optString("status").trim()
+                when {
+                    status.isNotBlank() && msg.isNotBlank() -> "$status: $msg"
+                    msg.isNotBlank() -> msg
+                    status.isNotBlank() -> status
+                    else -> rawResponse.take(160)
+                }
             } else {
                 rawResponse.take(160)
             }

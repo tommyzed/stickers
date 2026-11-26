@@ -33,3 +33,10 @@ data class StickerHistoryItem(
     val processedBitmap: Bitmap,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+data class StickerError(
+    val title: String,
+    val message: String,
+    val technicalDetails: String? = null,
+    val showApiKeyAction: Boolean = false
+)

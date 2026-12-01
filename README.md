@@ -6,8 +6,6 @@
 
 An Android Jetpack Compose app that turns text prompts into **512×512 transparent die-cut vinyl stickers** powered by Google's **Nano Banana** image generation models and **Gemini 4** prompt enhancement, with live local cutout refinement, white sticker borders, Impact-style meme captions, and one-tap export to **Gboard**, **PNG**, or **WebP** (WhatsApp / Telegram / Signal).
 
-Original AI Studio link: https://ai.studio/apps/9e8a343b-dc30-45aa-8fc3-607ed1ff77f4
-
 ---
 
 ## Design & UX Architecture
